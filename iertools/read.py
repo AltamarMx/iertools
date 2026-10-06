@@ -210,30 +210,20 @@ def read_epw(file,year=None,alias=False,warns=True):
               'Wind Speed'                  :'Ws'}
     data = pd.read_csv(file,skiprows=8,header=None,names=names,usecols=range(35))
 
-    # Handle Hour 24: EPW uses period-ending convention (hours 1-24)
-    # Hour 24 represents 00:00 of the next day, needs special handling
-    mask_24 = data.Hour == 24
-    if mask_24.any():
-        data.loc[mask_24, 'Hour'] = 0
-        # Use datetime arithmetic to properly handle day/month/year rollover
-        temp_dates = pd.to_datetime(data.loc[mask_24, ['Year', 'Month', 'Day']])
-        temp_dates = temp_dates + pd.Timedelta(days=1)
-        data.loc[mask_24, 'Year'] = temp_dates.dt.year
-        data.loc[mask_24, 'Month'] = temp_dates.dt.month
-        data.loc[mask_24, 'Day'] = temp_dates.dt.day
-
     if year != None:
         data.Year = year
         if warns == True:
             warnings.warn("Year has been changed, be carefull")
-    try:
-        data['tiempo'] = data.Year.astype('str') + '-' + data.Month.astype('str')  + '-' + data.Day.astype('str') + ' ' + data.Hour.astype('str') + ':' + data.Minute.astype('str') 
-        data.tiempo = pd.to_datetime(data.tiempo,format='%Y-%m-%d %H:%M')
-    except:
-        data.Minute = 0
-        data['tiempo'] = data.Year.astype('str') + '-' + data.Month.astype('str')  + '-' + data.Day.astype('str') + ' ' + data.Hour.astype('str') + ':' + data.Minute.astype('str') 
-        data.tiempo = pd.to_datetime(data.tiempo,format='%Y-%m-%d %H:%M')
-        
+
+    # EPW: Hour 1-24 marca el FIN del periodo; Hour=24 -> 00:00 del día siguiente.
+    # Horario (un solo valor de Minute, 0 o 60): fin de hora -> minuto = 60.
+    # Sub-horario: se usa Minute tal cual; cubre tanto la convención del estándar
+    # (1-60, fin de periodo) como la de archivos con Minute = 0,10,...,50.
+    fecha = pd.to_datetime(pd.DataFrame({'year': data.Year, 'month': data.Month, 'day': data.Day}))
+    minuto = data.Minute if data.Minute.nunique() > 1 else 60
+    data['tiempo'] = (fecha + pd.to_timedelta(data.Hour - 1, unit='h')
+                            + pd.to_timedelta(minuto, unit='min'))
+
     data.set_index('tiempo',inplace=True)
     del data['Year']
     del data['Month']
