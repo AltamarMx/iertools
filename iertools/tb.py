@@ -1,7 +1,6 @@
 import pandas as pd
 import requests
 import json
-import io
 import datetime
 from dateutil.parser import parse
 import numpy as np
@@ -25,6 +24,29 @@ def unix_time_millis(dt):
   return (dt - epoch).total_seconds() * 1000
 
 epoch = datetime.datetime.utcfromtimestamp(0)
+
+
+def _telemetry_to_df(text, key):
+    """
+    Parses the body of a ThingsBoard timeseries response,
+    {"<key>": [{"ts": <ms>, "value": "<str>"}, ...]},
+    into the DataFrame returned by TB.get_df: index ts shifted -6 h and a
+    single float64 column named key.
+
+    The body is decoded with json.loads so key is only ever used as a plain
+    string. pd.read_json tries to parse the top-level names as dates, which
+    turned sensor names such as "T36" into Timestamp('2036-01-01').
+    """
+    df = pd.DataFrame(json.loads(text)[key])
+    df.ts = pd.to_datetime(df.ts,unit='ms')
+    df.set_index('ts',inplace=True)
+    df.columns = [key]
+    df[key] = pd.to_numeric(df[key], errors="coerce").astype("float64")
+    df.dropna(inplace=True)
+    df.index += pd.Timedelta('-6h')
+    return df
+
+
 class TB:
     """
     Reads device data 
@@ -118,18 +140,7 @@ class TB:
 #         print(timeseries)
         telemetry = requests.get(timeseries, headers=headers)
 #         time.sleep(10)
-        datos = pd.read_json(io.StringIO(telemetry.text), orient=None)
-#         print(datos)
-        df = pd.DataFrame([i for i in datos[key]])
-        df.ts = pd.to_datetime(df.ts,unit='ms')
-        df.set_index('ts',inplace=True)
-        df.columns = [key]
-        df[key] = pd.to_numeric(df[key], errors="coerce").astype("float64")
-
-        #df[key] = pd.to_numeric(df[key])
-#         df = df.resample("60S").pad()
-        df.dropna(inplace=True)
-        df.index += pd.Timedelta('-6H')
+        df = _telemetry_to_df(telemetry.text, key)
         self.datos = df
         return df
 

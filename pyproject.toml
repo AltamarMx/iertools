@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "iertools"
-version = "0.8.4"
+version = "0.8.6"
 description = "Package to load data from SQL files in EnergyPlus"
 readme = "README.md"
 license = {text = "MIT"}
@@ -25,3 +25,7 @@ Homepage = "https://github.com/AltamarMx/iertools"
 
 [tool.setuptools]
 packages = ["iertools"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
