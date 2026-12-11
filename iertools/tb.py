@@ -23,7 +23,23 @@ import time
 def unix_time_millis(dt):
   return (dt - epoch).total_seconds() * 1000
 
-epoch = datetime.datetime.utcfromtimestamp(0)
+epoch = datetime.datetime(1970, 1, 1)
+
+# ThingsBoard guarda los ts en UTC; get_df los regresa en hora local de la
+# Ciudad de México (UTC-6 todo el año desde que se eliminó el horario de verano).
+UTC_OFFSET = pd.Timedelta('-6h')
+
+
+def _local_to_ms(dt):
+    """
+    Converts the datetime given to get_df into the epoch milliseconds that
+    ThingsBoard expects. A naive datetime is local time (UTC-6), the same
+    clock as the index get_df returns; a tz-aware one keeps its own zone.
+    """
+    ts = pd.Timestamp(dt)
+    if ts.tzinfo is None:
+        ts = (ts - UTC_OFFSET).tz_localize('UTC')
+    return int(ts.timestamp() * 1000)
 
 
 def _telemetry_to_df(text, key):
@@ -36,15 +52,22 @@ def _telemetry_to_df(text, key):
     The body is decoded with json.loads so key is only ever used as a plain
     string. pd.read_json tries to parse the top-level names as dates, which
     turned sensor names such as "T36" into Timestamp('2036-01-01').
+
+    The server sends the newest record first; the result is sorted by ts.
+    A key without records in the range gives an empty column.
     """
-    df = pd.DataFrame(json.loads(text)[key])
+    records = json.loads(text).get(key, [])
+    if not records:
+        return pd.DataFrame({key: pd.Series(dtype="float64")},
+                            index=pd.DatetimeIndex([], name="ts"))
+    df = pd.DataFrame(records)
     df.ts = pd.to_datetime(df.ts,unit='ms')
-    df.set_index('ts',inplace=True)
+    df = df.set_index('ts')
     df.columns = [key]
     df[key] = pd.to_numeric(df[key], errors="coerce").astype("float64")
-    df.dropna(inplace=True)
-    df.index += pd.Timedelta('-6h')
-    return df
+    df = df.dropna()
+    df.index += UTC_OFFSET
+    return df.sort_index()
 
 
 class TB:
@@ -83,10 +106,7 @@ class TB:
         key = requests.get(timeseries, headers=headers)
         self.key = list(key.text)
         print(key.text)
-        
 
-        epoch = datetime.datetime.utcfromtimestamp(0)
-        
 #         return self.key
 
     def unix_time_millis(dt):
@@ -105,11 +125,20 @@ class TB:
         print(keys.text)
     def get_df(self,key="NONE",
                start_datetime=parse('2015-01-01'),
-               end_datetime  =datetime.datetime.now(),
+               end_datetime=None,
                Lat=0):
+        """
+        Downloads the telemetry of key between start_datetime and end_datetime.
+
+        key: a sensor name, or a list of them; a list gives one column per
+             sensor, joined on the union of their timestamps, sorted.
+        start_datetime, end_datetime: datetimes or strings. Naive values are
+             local time (UTC-6), the same clock as the returned index.
+             end_datetime defaults to the moment of the call.
+        """
         if type(start_datetime) == str:
             start_datetime = parse(start_datetime)
-        
+
         if type(end_datetime) == str:
             end_datetime = parse(end_datetime)
         auth_url = "http://{}:{}/api/auth/login".format(self.init["host"], self.init["port"])
@@ -117,31 +146,35 @@ class TB:
         headers = {'Content-Type': 'application/json', 'Accept': 'application/json'}
         r = requests.post(auth_url, data=json.dumps(data), headers=headers)
         self.jwt_token = json.loads(r.text)['token']
-        timeseries = "http://{}:{}/api/plugins/telemetry/DEVICE/{}/keys/timeseries".format(self.init["host"], self.init["port"], self.init["device_id"])
         headers = {"Content-Type":"application/json", "X-Authorization": "Bearer {}".format(self.jwt_token)}
-        keys = requests.get(timeseries, headers=headers)
-        
+
+        keys = [key] if isinstance(key, str) else list(key)
         self.key = key
-        start_m = int(unix_time_millis(start_datetime))
-        end_m   = int(unix_time_millis(end_datetime))
+        start_m = _local_to_ms(start_datetime)
+        if end_datetime is None:
+            end_m = int(time.time() * 1000)
+        else:
+            end_m = _local_to_ms(end_datetime)
         interval= 20000
         limit   = 10000000
         agg     = "NONE"
         timeseries = "http://{}:{}/api/plugins/telemetry/DEVICE/{}/values/timeseries?keys={}&startTs={}&endTs={}&interval={}&limit={}&agg={}".format(self.init["host"],
-                                                                                                                                                     self.init["port"], 
-                                                                                                                                                     self.init["device_id"], 
-                                                                                                                                                     self.key, 
-                                                                                                                                                     start_m, 
+                                                                                                                                                     self.init["port"],
+                                                                                                                                                     self.init["device_id"],
+                                                                                                                                                     ",".join(keys),
+                                                                                                                                                     start_m,
                                                                                                                                                      end_m,
                                                                                                                                                      interval,
                                                                                                                                                      limit,
-                                                                                                                                                     agg)    
-        
+                                                                                                                                                     agg)
+
 #         print(timeseries)
         telemetry = requests.get(timeseries, headers=headers)
 #         time.sleep(10)
-        df = _telemetry_to_df(telemetry.text, key)
+        frames = [_telemetry_to_df(telemetry.text, k) for k in keys]
+        if len(frames) == 1:
+            df = frames[0]
+        else:
+            df = pd.concat(frames, axis=1, sort=True)
         self.datos = df
         return df
-
-        
